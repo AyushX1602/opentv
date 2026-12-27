@@ -373,7 +373,7 @@ These are initial safety ceilings for heterogeneous runners. Review job
 logs and explain any intentional increase alongside the corresponding change.
 
 Before attestation and upload, `node desktop/scripts/check-package.mjs`
-checks every DMG (236 MB), updater ZIP (230 MB), NSIS installer (204 MB),
+checks every DMG (236 MB), updater ZIP (230 MB), NSIS installer (212 MB),
 AppImage (243 MB) and the packaged ASAR (1.85 MB). These decimal limits
 include one bundled resolver (see Video links above), about 5% over the previous 0.1.3-test.3 downloads and
 about 11% for the ASAR. The AppImage and ASAR references were built on
@@ -382,6 +382,11 @@ with `scripts/package-resources.json` from the same build. Review changes
 to shared resources separately from expected platform differences in media,
 Vela and H3. To refresh after review, serialize the result of
 `inventory('release/linux-unpacked/resources')` from the same script.
+
+Electron 45.8.2 raised the unsigned NSIS installer to 205,507,579 bytes, from
+197,211,064 for the signed 0.1.14 installer. Electron's own Windows archive grew
+by 6,924,265 bytes, mainly `resources.pak` and the main executable, so the NSIS
+limit is 212 MB. That keeps about 3% of headroom, as before.
 
 Only an external development API uses HTTP readiness checks. The bundled
 sidecar announces its bound origin over IPC. A single supervisor starts
@@ -489,9 +494,11 @@ matching installers, block maps, signed Mac ZIPs and latest*.yml metadata.
 The release script combines both Mac ZIP entries in one latest-mac.yml and
 sets `minimumSystemVersion: 22.0.0`, the Darwin version of macOS 13. Installed
 apps on macOS 12 (Darwin 21) then skip the update and keep their version.
-A mandatory minimum bypasses that skip. Keep `min_version`, inherited floors
-and remote `minAppVersion` at or below the last release that supports macOS 12,
-or those users see a required update they cannot install.
+A mandatory minimum bypasses that skip, and its dialog always links to the
+latest installer. Before releasing a version that needs macOS 13, clear any
+inherited `min_version` and the remote `minAppVersion`. While that version is
+the latest, set neither: any macOS 12 app below the minimum would be told to
+install a DMG it cannot open.
 Validate an upgrade from an older installed version on each OS with a
 controlled feed before enabling public distribution.
 
