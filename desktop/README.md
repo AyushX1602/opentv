@@ -489,6 +489,9 @@ matching installers, block maps, signed Mac ZIPs and latest*.yml metadata.
 The release script combines both Mac ZIP entries in one latest-mac.yml and
 sets `minimumSystemVersion: 22.0.0`, the Darwin version of macOS 13. Installed
 apps on macOS 12 (Darwin 21) then skip the update and keep their version.
+A mandatory minimum bypasses that skip. Keep `min_version`, inherited floors
+and remote `minAppVersion` at or below the last release that supports macOS 12,
+or those users see a required update they cannot install.
 Validate an upgrade from an older installed version on each OS with a
 controlled feed before enabling public distribution.
 
