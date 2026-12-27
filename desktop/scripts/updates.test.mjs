@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { createServer, request } from 'node:http';
+import { AppUpdater } from 'electron-updater/out/AppUpdater.js';
 import { MacUpdater } from 'electron-updater/out/MacUpdater.js';
 import { NsisUpdater } from 'electron-updater/out/NsisUpdater.js';
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor.js';
@@ -37,6 +38,7 @@ import JSZip from 'jszip';
 import './canvas-leave.test.mjs';
 import { DesktopSidecarManager } from '../src/sidecar.ts';
 import { feedUrl, manualInstaller, requirePublisher, requiresUpdate, trustedUpdateUrl, validPayload } from '../src/updateFeed.ts';
+import { restrictDownloads } from '../src/updateDownloads.ts';
 import { updateReadiness } from '../src/updatePolicy.ts';
 import { createDesktopUpdates, createShutdown, updateErrorCategory as requireUpdateCategory, notificationErrorCategory } from '../src/updates.ts';
 import { createUpdateBanner } from '../src/updateBanner.ts';
@@ -74,6 +76,26 @@ test('the packaged provider checks stable R2 feeds and resolves both Mac blockma
       const maps = await provider.getBlockMapFiles(file.url, '0.0.9', info.version);
       assert.deepEqual(maps.map(url => url.href), ['0.0.9', '0.1.0'].map(v => stable + zip(v) + '.blockmap'));
     }
+  }
+});
+
+test('macOS 12 never downloads an update that needs macOS 13', async t => {
+  const version = '1.2.3';
+  const files = ['x64', 'arm64'].map(arch => ({
+    url: `${version}/${BRAND.internal.updateFeedCompatArtifactPrefix}-${version}-mac-${arch}.zip`,
+    sha512: createHash('sha512').update(arch).digest('base64'),
+  }));
+  for (const [darwin, supported] of [['21.6.0', false], ['22.0.0', true], ['27.0.0', true]]) {
+    t.mock.method(os, 'release', () => darwin);
+    // MacUpdater inherits this check. AppUpdater avoids loading Squirrel.
+    const updater = new AppUpdater(null, { isPackaged: true, version: '1.2.2' });
+    updater.logger = null;
+    restrictDownloads(updater, 'darwin', 'arm64', value => value);
+    t.mock.method(updater, 'getUpdateInfoAndProvider', async () => ({ info: { version, minimumSystemVersion: '22.0.0', files } }));
+    const download = t.mock.method(updater, 'downloadUpdate', async () => []);
+    const result = await updater.checkForUpdates();
+    assert.equal(result.isUpdateAvailable, supported, darwin);
+    assert.equal(download.mock.callCount(), supported ? 1 : 0, darwin);
   }
 });
 
