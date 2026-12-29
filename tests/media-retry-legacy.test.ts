@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
+import { storedAsset } from '../server/projects/asset-paths.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
@@ -354,4 +356,112 @@ test('history-only recovery leaves the interrupted selection incomplete for adap
   assert.notEqual(next.id, batch.id);
   assert.deepEqual(f.keys().slice(keys.length), [0, 1, 2, 3].map(i => next.id + '-b' + i + '-r0'));
   assert.equal((await f.canvas()).nodes[0].data.outputAssets?.length, 4);
+});
+
+for (const failure of ['unauthorized', 'terminal'] as const) {
+  test('history-only image lookup ' + failure + ' cannot invalidate a completed legacy selection', async t => {
+    const f = await fixture(t);
+    f.state.onImageSubmitted = () => { f.state.imagePollUnauthorized = f.state.imageTasks === 4; };
+    assert.ok(!(await f.submit()).ok);
+    f.clear();
+    f.state.imagePollUnauthorized = false;
+    await f.legacy();
+    const keys = f.keys();
+    const before = (await f.canvas()).nodes[0].data;
+    assert.equal(before.status, 'completed');
+    assert.equal(before.outputAssets?.length, 4);
+    const keep = async () => {
+      const after = (await f.canvas()).nodes[0].data;
+      assert.equal(after.status, before.status);
+      assert.equal(after.errorCode, before.errorCode);
+      assert.equal(after.errorMessage, before.errorMessage);
+      assert.equal(after.batchWarning, before.batchWarning);
+      assert.deepEqual(after.outputAssets, before.outputAssets);
+      assert.equal(after.activeTakeIndex, before.activeTakeIndex);
+      assert.deepEqual(f.keys(), keys);
+    };
+    if (failure === 'unauthorized') f.state.imagePollUnauthorized = true;
+    else f.state.imageTerminal = 'failed';
+    const response = await f.submit(await f.choose('recover'));
+    assert.ok(!response.ok);
+    assert.ok((await response.json()).error);
+    await keep();
+    if (failure === 'unauthorized') {
+      f.state.imagePollUnauthorized = false;
+      assert.equal((await f.view())?.state, 'lookup');
+      assert.equal((await f.submit(await f.choose('recover'))).status, 200);
+      await keep();
+    }
+    assert.equal(await f.view(), null);
+    await f.store.updateProject(f.args[0], { tags: ['adaptation'] });
+    await f.reopen().runWorkflow(f.args[0], f.args[1], { all: true });
+    await keep();
+  });
+}
+
+async function pendingFinalVideo(t: TestContext, total: number) {
+  const f = await setup(t, 'video', total);
+  const canvas = () => f.store.getCanvas(f.args[0], f.args[1]);
+  const orders = async () => (await f.store.getProject(f.args[0])).videoOrders!;
+  const before = await canvas();
+  f.state.onVideoAccepted = () => { if (f.keys().length === total) f.state.pollFailure = { status: 401, body: {} }; };
+  assert.ok(!(await f.submit()).ok);
+  f.state.pollFailure = f.state.onVideoAccepted = undefined;
+  const order = (await orders()).at(-1)!;
+  assert.ok(order.taskId);
+  assert.equal(order.batch?.index, total - 1);
+  const recover = async () => {
+    const response = await f.app.request('/api/projects/' + f.args[0] + '/video-orders/' + order.id + '/recover', { method: 'POST' });
+    assert.equal(response.status, 200, await response.text());
+  };
+  return { ...f, before, order, orders, canvas, recover };
+}
+
+for (const [total, keep] of [[2, 0], [4, 0], [4, 1]]) {
+  test('Jobs restores all ' + total + ' paid videos after undo retains ' + keep, async t => {
+    const f = await pendingFinalVideo(t, total);
+    const initial = (await f.canvas()).nodes[0].data;
+    const { nodes, edges } = f.before;
+    if (keep) {
+      const takeHistory = initial.takeHistory!.slice(0, keep);
+      Object.assign(nodes[0].data, { takeHistory, activeTakeIndex: keep - 1, outputAssets: takeHistory.at(-1)!.outputAssets });
+    }
+    await f.store.updateCanvas(f.args[0], f.args[1], { nodes, edges });
+    const keys = f.keys();
+    assert.equal(keys.length, total);
+    assert.equal((await f.submit(await f.choose('fill'))).status, 409);
+    await f.recover();
+    const orders = await f.orders();
+    assert.ok(orders.every(o => o.status === 'saved'));
+    const data = (await f.canvas()).nodes[0].data;
+    assert.equal(data.outputAssets?.length, total);
+    assert.deepEqual(data.outputAssets, orders.flatMap(o => o.take.outputAssets!.map(ref => storedAsset(ref, f.args[0]))));
+    for (const ref of data.outputAssets!) {
+      assert.deepEqual(await readFile(await f.store.resolveAssetAbsolutePath(f.args[0], ref.relativePath)), VALID_MP4_BUFFER);
+    }
+    assert.deepEqual(data.takeHistory![data.activeTakeIndex!].outputAssets, data.outputAssets);
+    assert.equal(data.status, 'completed');
+    assert.equal(await f.view(), null);
+    await f.store.updateProject(f.args[0], { tags: ['adaptation'] });
+    await f.reopen().runWorkflow(f.args[0], f.args[1], { all: true });
+    assert.deepEqual(f.keys(), keys);
+  });
+}
+
+test('Jobs recovers a paid video without replacing a newer selection', async t => {
+  const f = await pendingFinalVideo(t, 2);
+  const node = (await f.canvas()).nodes[0];
+  const saved = node.data.takeHistory![0];
+  const outputAssets = [{ ...saved.outputAssets![0], id: 'newer-video' }];
+  const newer = { ...saved, outputAssets, id: 'newer', durationMs: 50, createdAt: new Date().toISOString() };
+  await f.store.updateNode(...f.args, { data: { status: 'completed', lastJobId: 'newer-job', outputAssets,
+    takeHistory: [saved, newer], activeTakeIndex: 1 } });
+  const keys = f.keys();
+  await f.recover();
+  const data = (await f.canvas()).nodes[0].data;
+  assert.deepEqual(data.outputAssets, outputAssets);
+  assert.equal(data.activeTakeIndex, 1);
+  assert.equal(data.takeHistory?.at(-1)?.id, f.order.take.id);
+  assert.equal(data.status, 'completed');
+  assert.deepEqual(f.keys(), keys);
 });

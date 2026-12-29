@@ -67,7 +67,8 @@ export function previousVideoAttempt(project: ProjectMetadata, canvasId: string,
   return last;
 }
 
-function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasNode, automatic = false): Snapshot | undefined {
+function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasNode, automatic = false,
+  recovering?: VideoOrder): Snapshot | undefined {
   const orders = project.videoOrders?.filter(o => o.canvasId === canvasId && o.nodeId === node.id);
   const last = orders?.at(-1);
   const batch = last?.batch;
@@ -75,8 +76,10 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
       batch.total < 1 || batch.total > 4) return;
   const charged = last.status === 'failed' && !!last.actualCostUsd;
   const records = orders.filter(o => o.batch?.id === batch.id && !o.supersededBy);
-  const history = charged ? 'current' : batchHistory(node, records.filter(o => o.status === 'saved').map(o => o.take.id),
-    batch.firstSubmittedAt, last.jobId, last.take.id);
+  // Undo may remove saved takes. Only delivery of a known final task can restore them from receipts.
+  const restoring = recovering?.id === last.id && last.taskId && batch.index + 1 === batch.total;
+  const saved = records.filter(o => o.status === 'saved' && (!restoring || node.data.takeHistory?.some(t => t.id === o.take.id)));
+  const history = charged ? 'current' : batchHistory(node, saved.map(o => o.take.id), batch.firstSubmittedAt, last.jobId, last.take.id);
   if (history === 'current' && batch.total === 1 && !charged && !(last.status === 'failed' && !batch.replaces && otherProvider(node)) &&
       !(automatic && (last.status === 'pending' || last.status === 'succeeded' || batch.awaitingDelivery))) return;
   const prior: AssetRef[] = [];
@@ -111,11 +114,14 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   };
 }
 
-export function videoRecoveryAssets(project: ProjectMetadata, order: VideoOrder, node: CanvasNode) {
+export function videoRecovery(project: ProjectMetadata, order: VideoOrder, node: CanvasNode, enabled: boolean) {
   const batch = order.batch;
-  if (!batch || batch.index === 0 || batch.index + 1 !== batch.total || order.supersededBy) return;
-  const snapshot = videoSnapshot(project, order.canvasId, node);
-  if (snapshot?.video?.id === order.id && !snapshot.blocked && snapshot.saved === batch.index) return snapshot.prior;
+  if (!enabled || !batch || order.supersededBy) return { historyOnly: !!order.supersededBy };
+  const snapshot = videoSnapshot(project, order.canvasId, node, false, order);
+  if (snapshot && (snapshot.video?.id !== order.id || snapshot.blocked)) return { historyOnly: true };
+  if (!batch.index || batch.index + 1 !== batch.total) return { historyOnly: false };
+  if (!snapshot || snapshot.saved < batch.index) return { historyOnly: true };
+  return { historyOnly: false, prior: snapshot.prior.slice(0, batch.index) };
 }
 
 function snapshotFor(project: ProjectMetadata, canvasId: string, node: CanvasNode, automatic = false) {

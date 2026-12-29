@@ -283,10 +283,14 @@ export class ImageBatch {
     return status === 'queued' || status === 'running' ? 'idle' : status;
   }
 
+  get recoveryPatch() {
+    const { errorMessage, errorCode, batchWarning, lastJobId, stale, staleReason, staleSince } = this.node.data;
+    return { errorMessage, errorCode, batchWarning, lastJobId, stale, staleReason, staleSince };
+  }
+
   recoveredTake(existing: CanvasNode, take: NodeTake) {
     const history = existing.data.takeHistory ?? [];
-    const { errorMessage, errorCode, batchWarning } = this.node.data;
-    return { errorMessage, errorCode, batchWarning, takeHistory: [...history, take],
+    return { ...this.recoveryPatch, takeHistory: [...history, take],
       activeTakeIndex: existing.data.activeTakeIndex ?? history.length - 1 };
   }
 
