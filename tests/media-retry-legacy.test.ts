@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import timers from 'node:timers/promises';
@@ -7,7 +8,7 @@ import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { imageLedger, imageState, readImageBatches } from '../server/workflows/image-batches.ts';
-import { VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { entries, setup } from './fixtures/media-retry.ts';
 
 async function fixture(t: TestContext, kind: 'image' | 'video' = 'image') {
@@ -243,5 +244,41 @@ for (const kind of ['image', 'video'] as const) {
     for (const run of Object.values(await entries(f))) await assert.rejects(run(), /on the node/);
     assert.deepEqual(f.keys(), keys);
     assert.deepEqual(await f.canvas(), canvas);
+
+    await f.store.updateNode(...f.args, { data: { prompt: 'new direction' } });
+    assert.equal((await f.view())?.state, 'changed');
+    assert.equal((await f.submit()).status, 409);
+    assert.equal((await f.submit(await f.choose('fill'))).status, 409);
+    assert.deepEqual(f.keys(), keys);
+    const response = await f.submit(await f.choose('all'));
+    assert.equal(response.status, 200, await response.text());
+    const next = f.keys().at(-4)!.split('-b0-')[0];
+    assert.notEqual(next, keys[0]!.split('-b0-')[0]);
+    assert.deepEqual(f.keys().slice(keys.length), [0, 1, 2, 3].map(i => next + '-b' + i + '-r0'));
+    const restarted = (await f.canvas()).nodes[0].data;
+    // prepareTakeHistory fingerprints the previously selected image when committing the next run.
+    const outputDigest = hash('sha256', JSON.stringify([['image', hash('sha256', VALID_PNG_BUFFER)]]));
+    const expected = data.takeHistory?.map((take, i) => kind === 'image' && i === 3 ? { ...take, outputDigest } : take);
+    assert.deepEqual(restarted.takeHistory?.slice(0, 4), expected);
+    assert.equal(restarted.activeTakeIndex, 7);
+    assert.equal(restarted.outputAssets?.length, 4);
+    assert.equal(await f.view(), null);
   });
 }
+
+test('a confirmed provider change can restart an interrupted image run through the account fallback', async t => {
+  const f = await fixture(t);
+  await f.partial();
+  f.fault(4);
+  await assert.rejects(f.legacy());
+  f.clear();
+  const before = f.keys();
+  await f.store.updateNode(...f.args, { data: { providerId: 'atlascloud', model: 'nano-banana-3' } });
+  assert.equal((await f.view())?.state, 'changed');
+  const response = await f.submit(await f.choose('all'));
+  assert.equal(response.status, 200, await response.text());
+  const [next, old] = f.ledger();
+  assert.notEqual(next.id, old.id);
+  assert.deepEqual(f.keys().slice(before.length), [0, 1, 2, 3].map(i => next.id + '-b' + i + '-r0'));
+  assert.equal(await f.view(), null);
+});

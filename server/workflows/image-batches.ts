@@ -118,7 +118,7 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
   const pending = last.items.find(unresolved);
   if (history === 'replaced' && !pending) return;
   const blocked = history !== 'current' && !(pending?.status === 'submitted' && pending.taskId);
-  const historyOnly = history !== 'current' && !!node.data.takeHistory?.length;
+  const historyOnly = !blocked && history !== 'current' && !!node.data.takeHistory?.length;
   // Reconciliation can change the in-memory batch. Retire only the exact original row, if still current.
   const retire = (job: string) => withLedger(file, db => {
     if (last.items.some(unresolved)) throw unknownImageOrder();
@@ -228,10 +228,10 @@ export class ImageBatch {
     this.file = file;
     this.node = node;
     const previous = reconcile(file, node, true);
-    if (previous?.blocked) throw unknownImageOrder();
-    this.historyOnly = !!previous?.historyOnly;
     const last = previous?.batch;
     const pending = last?.items.find(unresolved);
+    if (previous?.blocked && !(restart && previous.interrupted && !pending)) throw unknownImageOrder();
+    this.historyOnly = !!previous?.historyOnly;
     const lookup = pending?.status === 'submitted';
     if ((lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');
     if (!lookup && !inputFingerprint) throw new Error('Cannot verify the image inputs.');

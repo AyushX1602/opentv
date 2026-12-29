@@ -152,8 +152,8 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
   if (!snapshot.blocked && sameOwner(snapshot, await owner())) {
     if (snapshot.charged && !pending) state = 'charged';
     else if (pending?.taskId) state = 'lookup';
-    // A failed provider switch may still be explicitly restarted, but its takes cannot be filled from the old batch.
-    else if (snapshot.interrupted) state = !pending && key && !same && otherProvider(node) ? 'changed' : 'check';
+    // A changed draft may be explicitly restarted, but intermediate takes cannot be filled from the old batch.
+    else if (snapshot.interrupted) state = !pending && key && !same ? 'changed' : 'check';
     else if (pending && age >= VIDEO_REPLAY_WINDOW_MS) state = 'expired';
     else if (pending && age >= 0 && same && (!video || video.batch?.requestBody)) state = 'retry';
     else if (!pending && key) state = same ? 'partial' : 'changed';
