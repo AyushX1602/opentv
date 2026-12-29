@@ -76,8 +76,9 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
       batch.total < 1 || batch.total > 4) return;
   const charged = last.status === 'failed' && !!last.actualCostUsd;
   const records = orders.filter(o => o.batch?.id === batch.id && !o.supersededBy);
-  // Undo may remove saved takes. Only delivery of a known final task can restore them from receipts.
-  const restoring = recovering?.id === last.id && last.taskId && batch.index + 1 === batch.total;
+  // A final delivery can restore removed takes. An intermediate delivery can fill an empty selection.
+  const empty = !node.data.outputAssets?.length && !node.data.takeHistory?.length;
+  const restoring = recovering?.id === last.id && last.taskId && (batch.index + 1 === batch.total || empty);
   const saved = records.filter(o => o.status === 'saved' && (!restoring || node.data.takeHistory?.some(t => t.id === o.take.id)));
   const history = charged ? 'current' : batchHistory(node, saved.map(o => o.take.id), batch.firstSubmittedAt, last.jobId, last.take.id);
   if (history === 'current' && batch.total === 1 && !charged && !(last.status === 'failed' && !batch.replaces && otherProvider(node)) &&

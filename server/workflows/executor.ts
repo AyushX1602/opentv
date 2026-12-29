@@ -2272,7 +2272,7 @@ export class WorkflowExecutor {
           ...fields,
         };
         const total = (job.totalCostUsd ?? 0) + (take.costUsd ?? 0);
-        canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running',
+        canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, batch?.historyOnly ? batch.recoveryStatus : 'running',
           existing => batch?.historyOnly ? batch.recoveredTake(existing, take) : intermediateTake(existing, take, total), jobId, revision, runId);
         if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
         succeededCount++;
