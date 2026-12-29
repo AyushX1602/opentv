@@ -21,6 +21,7 @@ type Attempt = {
   uploaded?: string[];
   firstSubmittedAt?: number;
   taskId?: string;
+  chargeReported?: true;
 };
 type Item = Attempt & { index: number; previous: Attempt[]; outputs?: Pick<AssetRef, 'id' | 'relativePath'>[] };
 type Batch = Scope & {
@@ -89,11 +90,10 @@ function saved(batch: Batch) {
   return batch.items.every(item => item.status === 'saved');
 }
 
-// A paid failure stays submitted on disk. A different process (or eviction) must
-// check the original task again before it can offer a new, billable generation.
-const charged = new Map<string, string>();
+// Keep the submitted receipt for older readers. Without the marker an accepted
+// task is unresolved, so it can only be looked up under the original task ID.
 export function chargedImage(item: Attempt) {
-  return item.status === 'submitted' && !!item.taskId && charged.get(item.key) === item.taskId;
+  return (item.status === 'submitted' || item.status === 'failed') && !!item.taskId && item.chargeReported === true;
 }
 
 export function unresolved(item: Item) {
@@ -124,8 +124,7 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
     if (last.items.some(unresolved)) throw unknownImageOrder();
     db.exec(schema + 'retired (digest TEXT PRIMARY KEY, job TEXT)');
     const insert = db.prepare(`INSERT OR IGNORE INTO retired SELECT ?, ? WHERE ? = (${rowsSql} LIMIT 1)`);
-    if (!insert.run(digest(raw), job, raw).changes) return;
-    for (const item of last.items) charged.delete(item.key);
+    insert.run(digest(raw), job, raw);
   });
   return { batch: last, retire, blocked, historyOnly, interrupted: history === 'interrupted' };
 }
@@ -375,8 +374,7 @@ export class ImageBatch {
       },
       failed: (cost?: number) => {
         if (cost && item.taskId) {
-          if (charged.size >= 1024) charged.delete(charged.keys().next().value!);
-          charged.set(item.key, item.taskId);
+          persist({ chargeReported: true });
           return;
         }
         if (cost || (replay && !item.taskId)) throw unknownImageOrder();
