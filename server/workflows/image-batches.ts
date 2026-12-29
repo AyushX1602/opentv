@@ -126,7 +126,7 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
     const insert = db.prepare(`INSERT OR IGNORE INTO retired SELECT ?, ? WHERE ? = (${rowsSql} LIMIT 1)`);
     insert.run(digest(raw), job, raw);
   });
-  return { batch: last, retire, blocked, historyOnly, interrupted: history === 'interrupted' };
+  return { batch: last, retire, blocked, historyOnly };
 }
 
 function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
@@ -229,7 +229,7 @@ export class ImageBatch {
     const previous = reconcile(file, node, true);
     const last = previous?.batch;
     const pending = last?.items.find(unresolved);
-    if (previous?.blocked && !(restart && previous.interrupted && !pending)) throw unknownImageOrder();
+    if ((previous?.blocked && !restart) || (restart && pending)) throw unknownImageOrder();
     this.historyOnly = !!previous?.historyOnly;
     const lookup = pending?.status === 'submitted';
     if ((lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');
@@ -243,7 +243,6 @@ export class ImageBatch {
         throw new Error('Check the previous image order. It may have been charged. Run again with these changed inputs to place a new order.');
       }
     }
-    if (restart && pending) throw unknownImageOrder();
     const next = !restart && (lookup || same) ? last?.items.find(i => i.status !== 'saved') : undefined;
     if (operation && !lookup && readImageBatches(file).some(b =>
       (!next || b.id !== last?.id) && (b.operation === operation || b.operations?.includes(operation)))) {
@@ -278,10 +277,17 @@ export class ImageBatch {
       items: Array.from({ length: total }, (_, i) => fresh(id, i)) };
   }
 
-  // A lookup may deliver a paid image after another run has replaced the selection.
+  // Recovering an old task cannot complete an interrupted replacement.
+  get recoveryStatus() {
+    const { status } = this.node.data;
+    return status === 'queued' || status === 'running' ? 'idle' : status;
+  }
+
   recoveredTake(existing: CanvasNode, take: NodeTake) {
     const history = existing.data.takeHistory ?? [];
-    return { takeHistory: [...history, take], activeTakeIndex: existing.data.activeTakeIndex ?? history.length - 1 };
+    const { errorMessage, errorCode, batchWarning } = this.node.data;
+    return { errorMessage, errorCode, batchWarning, takeHistory: [...history, take],
+      activeTakeIndex: existing.data.activeTakeIndex ?? history.length - 1 };
   }
 
   /** Recovery reads the submitted geometry here, because the draft may have changed since. */

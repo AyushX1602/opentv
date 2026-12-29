@@ -3080,7 +3080,7 @@ export class WorkflowExecutor {
         project.id,
         canvas.id,
         nodeId,
-        'completed',
+        batch?.historyOnly ? batch.recoveryStatus : 'completed',
         existing => batch?.historyOnly ? batch.recoveredTake(existing, take) : ({
           ...updatePatch,
           ...appendTake(existing),

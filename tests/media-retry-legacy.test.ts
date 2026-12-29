@@ -282,3 +282,76 @@ test('a confirmed provider change can restart an interrupted image run through t
   assert.deepEqual(f.keys().slice(before.length), [0, 1, 2, 3].map(i => next.id + '-b' + i + '-r0'));
   assert.equal(await f.view(), null);
 });
+
+for (const kind of ['image', 'video'] as const) {
+  const provider = { providerId: 'atlascloud', model: kind === 'image' ? 'nano-banana-3' : 'magi-2' };
+  for (const patch of [{ prompt: 'revised' }, { batchCount: 3 }, provider]) {
+    test(kind + ' undo permits only a confirmed fresh run after changing ' + Object.keys(patch)[0], async t => {
+      const f = await fixture(t, kind);
+      const before = await f.canvas();
+      const stale = await f.partial();
+      const keys = f.keys();
+      await f.store.updateCanvas(f.args[0], f.args[1], { nodes: before.nodes, edges: before.edges });
+      assert.equal((await f.view())?.state, 'check');
+      assert.equal((await f.submit(await f.choose('all'))).status, 409);
+      await f.store.updateNode(...f.args, { data: patch });
+      assert.equal((await f.view())?.state, 'changed');
+      assert.equal((await f.submit(stale)).status, 409);
+      assert.equal((await f.submit(await f.choose('fill'))).status, 409);
+      for (const run of Object.values(await entries(f))) await assert.rejects(run(), /on the node/);
+      assert.deepEqual(f.keys(), keys);
+      const response = await f.submit(await f.choose('all'));
+      assert.equal(response.status, 200, await response.text());
+      const count = 'batchCount' in patch ? patch.batchCount ?? 4 : 4;
+      const next = f.keys()[keys.length]!.split('-b0-')[0];
+      assert.notEqual(next, keys[0]!.split('-b0-')[0]);
+      assert.deepEqual(f.keys().slice(keys.length), Array.from({ length: count }, (_, i) => next + '-b' + i + '-r0'));
+      assert.equal((await f.canvas()).nodes[0].data.outputAssets?.length, count);
+      assert.equal(await f.view(), null);
+    });
+  }
+
+  test(kind + ' undo and changed inputs cannot replace an unresolved order', async t => {
+    const f = await fixture(t, kind);
+    const before = await f.canvas();
+    const stale = await f.partial(2, true);
+    const keys = f.keys();
+    await f.store.updateCanvas(f.args[0], f.args[1], { nodes: before.nodes, edges: before.edges });
+    await f.store.updateNode(...f.args, { data: { prompt: 'revised' } });
+    assert.equal((await f.view())?.state, 'check');
+    assert.equal((await f.submit(stale)).status, 409);
+    assert.equal((await f.submit(await f.choose('all'))).status, 409);
+    for (const run of Object.values(await entries(f))) await assert.rejects(run(), /on the node/);
+    assert.deepEqual(f.keys(), keys);
+  });
+}
+
+test('history-only recovery leaves the interrupted selection incomplete for adaptation', async t => {
+  const f = await fixture(t);
+  f.state.onImageSubmitted = () => { f.state.imagePollUnauthorized = f.state.imageTasks === 4; };
+  assert.ok(!(await f.submit()).ok);
+  f.clear();
+  f.state.imagePollUnauthorized = false;
+  f.fault(5);
+  await assert.rejects(f.legacy());
+  f.clear();
+  const keys = f.keys();
+  const before = (await f.canvas()).nodes[0].data;
+  assert.equal(before.status, 'error');
+  assert.equal(before.outputAssets?.length, 1);
+  const [batch] = f.ledger();
+  await f.reopen().runNode(...f.args, { mediaChoice: await f.choose('recover') });
+  const after = (await f.canvas()).nodes[0].data;
+  assert.deepEqual(f.keys(), keys);
+  assert.deepEqual(after.outputAssets, before.outputAssets);
+  assert.equal(after.activeTakeIndex, before.activeTakeIndex);
+  assert.equal(after.takeHistory?.at(-1)?.id, 'take-' + batch.items[3].key);
+  assert.equal(after.status, before.status);
+  assert.equal(after.errorMessage, before.errorMessage);
+  await f.store.updateProject(f.args[0], { tags: ['adaptation'] });
+  await f.reopen().runWorkflow(f.args[0], f.args[1], { all: true });
+  const [next] = f.ledger();
+  assert.notEqual(next.id, batch.id);
+  assert.deepEqual(f.keys().slice(keys.length), [0, 1, 2, 3].map(i => next.id + '-b' + i + '-r0'));
+  assert.equal((await f.canvas()).nodes[0].data.outputAssets?.length, 4);
+});
