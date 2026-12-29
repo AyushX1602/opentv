@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { batchHistory } from './batch-history.ts';
 import { digest, lockGuard, Reservations } from './media-guard.ts';
 import type { ImageExpand } from '../../shared/image-expand.ts';
-import type { AssetRef, CanvasDocument, CanvasNode } from '../../shared/types.ts';
+import type { AssetRef, CanvasDocument, CanvasNode, NodeTake } from '../../shared/types.ts';
 import type { ExecutionReceipt } from './execution-guard.ts';
 import type { ProviderGatewayLike } from './executor.ts';
 import type { NodeModelValidationContext } from './execution-provider.ts';
@@ -111,6 +112,13 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
       if (locked) save(file, last);
     }
   }
+  const history = saved(last) || last.items.some(chargedImage) ? 'current' : batchHistory(node,
+    last.items.filter(item => item.status === 'saved').map(item => 'take-' + item.key),
+    last.items.findLast(item => item.firstSubmittedAt)?.firstSubmittedAt, last.jobId);
+  const pending = last.items.find(unresolved);
+  if (history === 'replaced' && !pending) return;
+  const blocked = history !== 'current' && !(pending?.status === 'submitted' && pending.taskId);
+  const historyOnly = history !== 'current' && !!node.data.takeHistory?.some(take => take.durationMs !== undefined);
   // Reconciliation can change the in-memory batch. Retire only the exact original row, if still current.
   const retire = (job: string) => withLedger(file, db => {
     if (last.items.some(unresolved)) throw unknownImageOrder();
@@ -119,7 +127,7 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
     if (!insert.run(digest(raw), job, raw).changes) return;
     for (const item of last.items) charged.delete(item.key);
   });
-  return { batch: last, retire };
+  return { batch: last, retire, blocked, historyOnly };
 }
 
 function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
@@ -210,6 +218,7 @@ export class ImageBatch {
   private readonly batch: Batch;
   private receiptPending = false;
   readonly start: number;
+  readonly historyOnly: boolean;
   readonly prior: AssetRef[] = [];
   private current?: Item;
 
@@ -218,7 +227,10 @@ export class ImageBatch {
     if (!Number.isInteger(total) || total < 1 || total > 4) throw new Error('Invalid image count.');
     this.file = file;
     this.node = node;
-    const last = reconcile(file, node, true)?.batch;
+    const previous = reconcile(file, node, true);
+    if (previous?.blocked) throw unknownImageOrder();
+    this.historyOnly = !!previous?.historyOnly;
+    const last = previous?.batch;
     const pending = last?.items.find(unresolved);
     const lookup = pending?.status === 'submitted';
     if ((lookup ? last?.id : undefined) !== expected?.id) throw new Error('Image order changed. Check the latest result.');
@@ -265,6 +277,12 @@ export class ImageBatch {
     this.start = 0;
     this.batch = { id, jobId, operation, operations: operation ? [operation] : [], total, inputFingerprint, accountHash: '', model: '',
       items: Array.from({ length: total }, (_, i) => fresh(id, i)) };
+  }
+
+  // A lookup may deliver a paid image after another run has replaced the selection.
+  recoveredTake(existing: CanvasNode, take: NodeTake) {
+    const history = existing.data.takeHistory ?? [];
+    return { takeHistory: [...history, take], activeTakeIndex: existing.data.activeTakeIndex ?? history.length - 1 };
   }
 
   /** Recovery reads the submitted geometry here, because the draft may have changed since. */

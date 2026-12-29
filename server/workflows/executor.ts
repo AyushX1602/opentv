@@ -2274,10 +2274,10 @@ export class WorkflowExecutor {
         };
         const total = (job.totalCostUsd ?? 0) + (take.costUsd ?? 0);
         canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running',
-          existing => intermediateTake(existing, take, total), jobId, revision, runId);
+          existing => batch?.historyOnly ? batch.recoveredTake(existing, take) : intermediateTake(existing, take, total), jobId, revision, runId);
         if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
         succeededCount++;
-        pendingStale = true;
+        pendingStale = !batch?.historyOnly;
         // Video orders already contribute to the project total through their receipts.
         if (!videoOrder) {
           savedBatchTake = true;
@@ -2461,7 +2461,7 @@ export class WorkflowExecutor {
         }
         await checkCurrent();
 
-        const savedRefs: AssetRef[] = batch?.prior.slice() ?? [];
+        const savedRefs: AssetRef[] = batch?.historyOnly ? [] : batch?.prior.slice() ?? [];
         let totalImageCost = 0;
         let hasProviderCost = false;
         let anyResultOutputs = savedRefs.length;
@@ -2590,7 +2590,7 @@ export class WorkflowExecutor {
         const batchCount = supersededOrder ? 1 : Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         const fill = verified?.fill;
         const batch = media?.videoBatchRun(
-            choice ? undefined : project.videoOrders?.findLast(o => o.canvasId === canvas.id && o.nodeId === nodeId), batchCount,
+            choice ? undefined : media.previousVideoAttempt(project, canvas.id, currentNode), batchCount,
             reviewInputs ? reviewFingerprint(reviewInputs) : randomUUID(), supersededOrder?.id, fill?.video);
         const savedRefs: AssetRef[] = fill?.prior.slice() ?? [];
         let totalVideoCost = 0;
@@ -3081,7 +3081,7 @@ export class WorkflowExecutor {
         canvas.id,
         nodeId,
         'completed',
-        existing => ({
+        existing => batch?.historyOnly ? batch.recoveredTake(existing, take) : ({
           ...updatePatch,
           ...appendTake(existing),
           rejectedImage: undefined,
@@ -3098,7 +3098,7 @@ export class WorkflowExecutor {
       batch?.committed(canvas);
       if (!batch && !videoOrder) await verified?.retire?.(canvas, jobId, take.id);
       succeededCount++;
-      canvas = await markOutputChanged(canvas);
+      if (!batch?.historyOnly) canvas = await markOutputChanged(canvas);
       if (videoOrder) {
         const metadata = videoOrder.batch;
         if (metadata) {

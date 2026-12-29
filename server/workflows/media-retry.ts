@@ -1,4 +1,5 @@
 import { getOpenDesignBearer, videoAccountHash, type GetAccountStatusOptions } from '../providers/opendesign.ts';
+import { batchHistory } from './batch-history.ts';
 import { digest } from './media-guard.ts';
 import { MediaNodeBusyError } from '../providers/errors.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
@@ -45,16 +46,23 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   const { items, total } = batch;
   const charged = items.some(chargedImage);
   const pending = items.filter(unresolved);
-  if (total < 2 && !charged && !(automatic && pending.length) &&
+  if (!image.blocked && !image.historyOnly && total < 2 && !charged && !(automatic && pending.length) &&
       !(items[0]?.status === 'failed' && otherProvider(node))) return;
   const saved = items.filter(i => i.status === 'saved').length;
   if (!pending.length && saved === total) return;
   return {
     ...batch, retire, charged, records: items, saved, pending: pending[0], prior: [],
-    blocked: pending.length > 1 || items.length !== total || items.some((item, i) =>
+    blocked: image.blocked || pending.length > 1 || items.length !== total || items.some((item, i) =>
       item.index !== i || (item.status === 'saved' ? i >= saved : !['failed', 'unknown', 'submitted', 'unsubmitted'].includes(item.status)) ||
       (pending.length && i === saved && item !== pending[0])),
   };
+}
+
+export function previousVideoAttempt(project: ProjectMetadata, canvasId: string, node: CanvasNode) {
+  const last = project.videoOrders?.findLast(o => o.canvasId === canvasId && o.nodeId === node.id);
+  if (last?.batch?.index === 0 && last.status === 'failed' && !last.actualCostUsd &&
+      batchHistory(node, [], last.batch.firstSubmittedAt, last.jobId) !== 'current') return;
+  return last;
 }
 
 function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasNode, automatic = false): Snapshot | undefined {
@@ -64,9 +72,11 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   if (!orders || !last || last.supersededBy || last.compatible || !batch || !batch.inputFingerprint || !Number.isInteger(batch.total) ||
       batch.total < 1 || batch.total > 4) return;
   const charged = last.status === 'failed' && !!last.actualCostUsd;
-  if (batch.total === 1 && !charged && !(last.status === 'failed' && !batch.replaces && otherProvider(node)) &&
-      !(automatic && (last.status === 'pending' || last.status === 'succeeded' || batch.awaitingDelivery))) return;
   const records = orders.filter(o => o.batch?.id === batch.id && !o.supersededBy);
+  const history = charged ? 'current' : batchHistory(node, records.filter(o => o.status === 'saved').map(o => o.take.id),
+    batch.firstSubmittedAt, last.jobId, last.take.id);
+  if (history === 'current' && batch.total === 1 && !charged && !(last.status === 'failed' && !batch.replaces && otherProvider(node)) &&
+      !(automatic && (last.status === 'pending' || last.status === 'succeeded' || batch.awaitingDelivery))) return;
   const prior: AssetRef[] = [];
   let blocked = false;
   const open = deliveryOrder(project, canvasId, node.id, true);
@@ -91,7 +101,8 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
       else blocked = true;
     }
   }
-  if (!open && !blocked && prior.length === batch.total) return;
+  if (!open && !blocked && (prior.length === batch.total || history === 'replaced')) return;
+  if (history !== 'current') blocked = true;
   return {
     ...last, ...batch, charged, records, prior, saved: prior.length, video: last,
     blocked: blocked || !!open && open !== last,
