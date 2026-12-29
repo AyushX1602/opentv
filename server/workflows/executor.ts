@@ -2246,8 +2246,9 @@ export class WorkflowExecutor {
         claimed = true;
       }
       const initialVisualStatus: NodeStatus = deferVideoRunning ? 'queued' : 'running';
-      if (!preRegisteredOwned || targetNode.data.videoOrderCheck || initialVisualStatus !== currentNodeVisualStatus ||
-          options.frameReview || effectiveNode.data.adaptFrameReview) {
+      // A history lookup must never own the selection, even if the process dies before the take is saved.
+      if (!batch?.historyOnly && (!preRegisteredOwned || targetNode.data.videoOrderCheck || initialVisualStatus !== currentNodeVisualStatus ||
+          options.frameReview || effectiveNode.data.adaptFrameReview)) {
         canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, initialVisualStatus, {
           lastJobId: jobId, videoOrderCheck: undefined,
           errorMessage: undefined,
@@ -2262,7 +2263,7 @@ export class WorkflowExecutor {
       checkCancellation();
 
       const currentNode = canvas.nodes.find((n) => n.id === nodeId)!;
-
+      const ownerJobId = batch?.historyOnly ? currentNode.data.lastJobId : jobId;
       const updatePatch: Partial<CanvasNode['data']> = {};
       const saveBatchTake = async (fields: Pick<NodeTake, 'originalMissing' | 'costUsd' | 'outputAssets' | 'aspectRatio' | 'durationSec' | 'mode' | 'outputMetadataSource'>) => {
         const take: NodeTake = videoOrder ? { ...videoOrder.take, ...fields } : {
@@ -2272,8 +2273,8 @@ export class WorkflowExecutor {
           ...fields,
         };
         const total = (job.totalCostUsd ?? 0) + (take.costUsd ?? 0);
-        canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, batch?.historyOnly ? batch.recoveryStatus : 'running',
-          existing => batch?.historyOnly ? batch.recoveredTake(existing, take) : intermediateTake(existing, take, total), jobId, revision, runId);
+        canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, batch?.historyOnly ? existing => existing.data.status : 'running',
+          existing => batch?.historyOnly ? batch.recoveredTake(existing, take) : intermediateTake(existing, take, total), ownerJobId, revision, runId);
         if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
         succeededCount++;
         pendingStale = !batch?.historyOnly;
@@ -3079,7 +3080,7 @@ export class WorkflowExecutor {
         project.id,
         canvas.id,
         nodeId,
-        batch?.historyOnly ? batch.recoveryStatus : 'completed',
+        batch?.historyOnly ? existing => existing.data.status : 'completed',
         existing => batch?.historyOnly ? batch.recoveredTake(existing, take) : ({
           ...updatePatch,
           ...appendTake(existing),
@@ -3091,7 +3092,7 @@ export class WorkflowExecutor {
           staleReason: undefined,
           staleSince: undefined,
         }),
-        jobId, revision, runId,
+        ownerJobId, revision, runId,
       );
       if (videoOrder && this.store.mediaBatches) deliveredVideoTake(canvas, videoOrder);
       batch?.committed(canvas);
@@ -3186,13 +3187,13 @@ export class WorkflowExecutor {
         : requestedCount > 1 && possibleCharge ? requestedCount : 0;
       // A digest match can reject a reimport before a new job owns the node.
       const refreshImage = imageRejection && !isCancelled && !recovering && imageInputs;
-      if ((started || refreshImage) && !(error instanceof CanvasRevisionConflictError) && !(error instanceof MediaNodeBusyError)) {
+      if (!batch?.historyOnly && (started || refreshImage) && !(error instanceof CanvasRevisionConflictError) && !(error instanceof MediaNodeBusyError)) {
         const failed = await this.setNodeStatus(
           project.id,
           canvas.id,
           nodeId,
-          batch?.historyOnly ? batch.recoveryStatus : isCancelled ? settledIdleStatus : error instanceof VideoPendingError ? 'waiting' : 'error',
-          batch?.historyOnly ? batch.recoveryPatch : {
+          isCancelled ? settledIdleStatus : error instanceof VideoPendingError ? 'waiting' : 'error',
+          {
             errorMessage: isCancelled || error instanceof VideoPendingError ? undefined : msg,
             errorCode: isCancelled ? undefined : imageRejection ? inputImageCode : rejectionCode,
             ...(refreshImage && { rejectedImage: imageInputs }),

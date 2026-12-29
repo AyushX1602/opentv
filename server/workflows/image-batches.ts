@@ -277,21 +277,10 @@ export class ImageBatch {
       items: Array.from({ length: total }, (_, i) => fresh(id, i)) };
   }
 
-  // Recovering an old task cannot complete an interrupted replacement.
-  get recoveryStatus() {
-    const { status } = this.node.data;
-    return status === 'queued' || status === 'running' ? 'idle' : status;
-  }
-
-  get recoveryPatch() {
-    const { errorMessage, errorCode, batchWarning, lastJobId, stale, staleReason, staleSince } = this.node.data;
-    return { errorMessage, errorCode, batchWarning, lastJobId, stale, staleReason, staleSince };
-  }
-
   recoveredTake(existing: CanvasNode, take: NodeTake) {
-    const history = existing.data.takeHistory ?? [];
-    return { ...this.recoveryPatch, takeHistory: [...history, take],
-      activeTakeIndex: existing.data.activeTakeIndex ?? history.length - 1 };
+    const { takeHistory = [], activeTakeIndex, errorCode, batchWarning } = existing.data;
+    return { errorCode, batchWarning, takeHistory: [...takeHistory, take],
+      activeTakeIndex: activeTakeIndex ?? takeHistory.length - 1 };
   }
 
   /** Recovery reads the submitted geometry here, because the draft may have changed since. */
