@@ -1,3 +1,4 @@
+import type { TemplateInput } from '../shared/canvas-groups.ts';
 import { rm, readFile, stat } from './projects/project-files.ts';
 import { projectListResponse } from './projects/listing.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,7 +22,7 @@ import { membershipRoutes } from './tv-membership.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopPolicy, desktopConsentChanged, desktopFailure } from './desktop-diagnostics.ts';
 import { createVoiceHttpServer, mountLazyVoice } from './lazy-voice.ts';
-import { fileTranscriptionRoutes } from './file-transcription.ts';
+import { fileTranscriptionRoutes } from './file-transcription.ts'; import { registerAssetTransforms } from './projects/asset-transforms.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { catalogQuery } from './providers/catalog-query.ts';
@@ -992,6 +993,7 @@ export async function createServer(
       duplicateFromCanvasId?: string; locale?: string;
       nodes?: CanvasDocument['nodes'];
       edges?: CanvasDocument['edges'];
+      groups?: CanvasDocument['groups'];
     };
     const canvas = body.duplicateFromCanvasId
       ? await store.duplicateCanvas(projectId, body.duplicateFromCanvasId, body.name, body.locale)
@@ -999,6 +1001,7 @@ export async function createServer(
           name: body.name, locale: body.locale,
           nodes: body.nodes,
           edges: body.edges,
+          groups: body.groups,
         });
 
     const project = await store.getProject(projectId);
@@ -1081,18 +1084,18 @@ export async function createServer(
         }
       }
     }
+    const cachedTemplateVideos = new Set<string>();
     const mediaHealth = await inspectCanvasMediaHealth(store, project, canvas, {
-      signal: c.req.raw.signal,
-      assets,
+      signal: c.req.raw.signal, assets, cachedTemplateVideos,
     });
-    return c.json({ mediaHealth }, 200, { 'Cache-Control': 'no-store' });
+    return c.json({ mediaHealth, cachedTemplateVideos: [...cachedTemplateVideos] }, 200, { 'Cache-Control': 'no-store' });
   });
 
   api.put('/projects/:id/canvases/:cid', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
-      Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>
+      Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>
     > & { expectedRevision?: string; clientSaveId?: string; preserveLipsyncConflicts?: boolean };
     const headerRevision = c.req
       .header('if-match')
@@ -1111,6 +1114,7 @@ export async function createServer(
             ? { nodes: executor.mergeClientCanvasNodes(existing, body.nodes) }
             : {}),
           ...(body.edges !== undefined ? { edges: body.edges } : {}),
+          ...(body.groups !== undefined ? { groups: body.groups } : {}),
           ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
           ...(body.consistencyLock !== undefined
             ? { consistencyLock: body.consistencyLock }
@@ -1651,7 +1655,7 @@ export async function createServer(
       id => canReadProject(c, id),
     );
     return c.json(result);
-  });
+  }); registerAssetTransforms(api, store, canReadProject);
 
   api.post('/projects/:id/canvases/:cid/run', async (c) => {
     const projectId = c.req.param('id');
@@ -2135,16 +2139,7 @@ export async function createServer(
   });
 
   api.post('/templates', async (c) => {
-    const body = (await c.req.json()) as {
-      id?: string;
-      name: string;
-      description?: string;
-      category?: WorkflowTemplate['category'];
-      aspectRatio?: AspectRatio;
-      tags?: string[];
-      nodes: CanvasDocument['nodes'];
-      edges: CanvasDocument['edges'];
-    };
+    const body = await c.req.json<TemplateInput>();
     const template = await templateStore.saveTemplate(body);
     return c.json({ template }, 201);
   });
@@ -3209,12 +3204,12 @@ export async function createServer(
     const { listMcpResourceCatalogAsync } = await import('./mcp/tools.ts');
     const { getClientConfigs } = await import('./mcp/http.ts');
     const resources = await listMcpResourceCatalogAsync(skillStore);
-    const baseConfig = getClientConfigs(origin, REPO_ROOT, resources, session());
     if (mcpToken) c.header('Cache-Control', 'no-store');
     const statusReport = await inspectMcpHostStatuses({
       ...mcpHostOptions(),
-      endpoint: baseConfig.endpoint,
+      endpoint: `${origin.replace(/\/+$/, '')}/mcp`,
     });
+    const baseConfig = getClientConfigs(origin, REPO_ROOT, resources, session(), statusReport);
     return c.json({
       ...baseConfig,
       translocated: statusReport.translocated,
@@ -3307,7 +3302,7 @@ export async function createServer(
         ...mcpHostOptions(),
         host,
         transport: body.transport ?? 'stdio',
-        endpoint: `${origin.replace(/\/+$/, '')}/mcp`,
+        studioEndpoint: `${origin.replace(/\/+$/, '')}/mcp`,
         installSkills: body.installSkills ?? true,
         dryRun: body.dryRun ?? false,
         force: body.force ?? false,

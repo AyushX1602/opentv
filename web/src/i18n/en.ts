@@ -14,6 +14,14 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
+  canvasGroup: {
+    selection: (count: number) => `${count} nodes selected`, duplicate: 'Duplicate', runSelected: 'Run Selected',
+    search: 'Search groups, nodes, prompts or models…',
+    grid: 'Grid layout', horizontal: 'Horizontal layout', vertical: 'Vertical layout',
+    preview: 'Toggle grid preview', actions: 'Group actions',
+    create: 'Group', title: 'Group', remove: 'Ungroup', color: 'Color', rename: 'Rename group', run: 'Run group',
+    toggle: 'Expand or collapse groups', expand: 'Expand all groups', collapse: 'Collapse all groups', locate: 'Locate group',
+  },
   videoUpscale: {
     checkOutput: 'The upscaled video was saved. Check the result because its dimensions or duration differ from the expected settings.',
     url: 'Source video HTTPS URL', source: '1 source video including original audio',
@@ -411,6 +419,10 @@ export const en = {
     runAll: 'Run Workflow',
     regenerate: 'Regenerate',
     regenerateNodes: (count: number) => `Regenerate ${count} Nodes`,
+    splitGrid2x2: 'Split 2×2 Grid',
+    splitGrid3x3: 'Split 3×3 Grid',
+    splitGridDone: (count: number) => `Split into ${count} image nodes`,
+    splitGridFailed: 'Failed to split grid image',
     regenerateNodeHint: (reason?: string) =>
       `${reason || 'Inputs changed'}. Regenerate only this node.`,
     presetsSelectedSingle: '1 preset selected',

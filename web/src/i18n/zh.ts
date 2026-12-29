@@ -14,6 +14,14 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
+  canvasGroup: {
+    selection: (count: number) => `已选 ${count} 个节点`, duplicate: '创建副本', runSelected: '批量运行',
+    search: '搜索分组、节点、提示词或模型…',
+    grid: '宫格排列', horizontal: '水平排列', vertical: '垂直排列',
+    preview: '切换宫格预览', actions: '分组操作',
+    create: '打组', title: '分组', remove: '解组', color: '颜色', rename: '重命名分组', run: '整组执行',
+    toggle: '分组展开与收起', expand: '展开全部分组', collapse: '收起全部分组', locate: '定位到分组',
+  },
   videoUpscale: {
     checkOutput: '高清放大后的视频已保存。尺寸或时长与预期不符，请检查成片。',
     url: '源视频 HTTPS 链接', source: '源视频 1 段（含原声）',
@@ -410,6 +418,10 @@ export const zh = {
     runAll: '运行工作流',
     regenerate: '重新生成',
     regenerateNodes: (count: number) => `重新生成 ${count} 个节点`,
+    splitGrid2x2: '切分四宫格 (2×2)',
+    splitGrid3x3: '切分九宫格 (3×3)',
+    splitGridDone: (count: number) => `已切分为 ${count} 个图片节点`,
+    splitGridFailed: '多宫格切分失败',
     regenerateNodeHint: (reason?: string) =>
       `${reason || '输入已变更'}。仅重新生成此节点。`,
     presetsSelectedSingle: '已选 1 项预设',

@@ -1,3 +1,4 @@
+import type { CanvasGraph } from './canvas-groups.ts';
 import type { ModelPricing } from './model-pricing.ts';
 import type { AssetRef } from './asset-types.ts';
 import type { EditorSubtitleItem, ShotCaption, SubtitleStyleKind } from './editor-subtitle.ts';
@@ -5,8 +6,7 @@ export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts
 import type { TelemetryPreferences } from './telemetry-consent.ts';
 import type {
   AgentApproval, AgentChoiceCard, AgentChoiceCardResponse,
-  AgentDiscoveryKind,
-  AgentErrorCode,
+  AgentDiscoveryKind, AgentErrorCode,
   AgentFileOperation,
   AgentFollowUpMode,
   AgentMessagePhase, AgentModelOption, AgentPermissionMode, AgentSessionState,
@@ -387,6 +387,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
+  storyIdea?: string; // A manual storyboard prompt that differs from this is its visual brief. See withStoryIdea.
   adaptContinuity?: {
     assetId: string;
     status: 'observed' | 'unavailable';
@@ -455,13 +456,12 @@ export interface CanvasViewport {
   zoom: number;
 }
 
-export interface CanvasDocument {
+export type { CanvasGroup } from './canvas-groups.ts';
+export interface CanvasDocument extends CanvasGraph {
   schemaVersion?: number;
   id: string;
   projectId: string;
   name: string;
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
   viewport?: CanvasViewport;
   consistencyLock?: ConsistencyLock;
   revision?: string;
@@ -497,7 +497,7 @@ export interface WorkflowTemplateLocalization {
   tags?: string[];
 }
 
-export interface WorkflowTemplate {
+export interface WorkflowTemplate extends CanvasGraph {
   id: string;
   name: string;
   description: string;
@@ -530,8 +530,6 @@ export interface WorkflowTemplate {
   bundleBytes?: number;
   publicationId?: string;
   i18n?: Record<string, WorkflowTemplateLocalization>;
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
   createdAt: string;
   updatedAt?: string;
 }
