@@ -25,6 +25,7 @@ type Snapshot = Owner & {
   prior: AssetRef[];
   saved: number;
   blocked?: boolean;
+  interrupted?: boolean;
   charged?: boolean;
   pending?: { taskId?: string; firstSubmittedAt?: number };
   video?: VideoOrder;
@@ -52,7 +53,8 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   if (!pending.length && saved === total) return;
   return {
     ...batch, retire, charged, records: items, saved, pending: pending[0], prior: [],
-    blocked: image.blocked || pending.length > 1 || items.length !== total || items.some((item, i) =>
+    interrupted: image.interrupted,
+    blocked: (image.blocked && !image.interrupted) || pending.length > 1 || items.length !== total || items.some((item, i) =>
       item.index !== i || (item.status === 'saved' ? i >= saved : !['failed', 'unknown', 'submitted', 'unsubmitted'].includes(item.status)) ||
       (pending.length && i === saved && item !== pending[0])),
   };
@@ -102,10 +104,10 @@ function videoSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
     }
   }
   if (!open && !blocked && (prior.length === batch.total || history === 'replaced')) return;
-  if (history !== 'current') blocked = true;
+  if (history !== 'current' && (open || history !== 'interrupted')) blocked = true;
   return {
     ...last, ...batch, charged, records, prior, saved: prior.length, video: last,
-    blocked: blocked || !!open && open !== last,
+    interrupted: history === 'interrupted', blocked: blocked || !!open && open !== last,
     pending: open && { taskId: open.taskId, firstSubmittedAt: open.batch?.firstSubmittedAt },
   };
 }
@@ -150,6 +152,8 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
   if (!snapshot.blocked && sameOwner(snapshot, await owner())) {
     if (snapshot.charged && !pending) state = 'charged';
     else if (pending?.taskId) state = 'lookup';
+    // A failed provider switch may still be explicitly restarted, but its takes cannot be filled from the old batch.
+    else if (snapshot.interrupted) state = !pending && key && !same && otherProvider(node) ? 'changed' : 'check';
     else if (pending && age >= VIDEO_REPLAY_WINDOW_MS) state = 'expired';
     else if (pending && age >= 0 && same && (!video || video.batch?.requestBody)) state = 'retry';
     else if (!pending && key) state = same ? 'partial' : 'changed';

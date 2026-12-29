@@ -12,16 +12,17 @@ export function batchHistory(node: CanvasNode, saved: string[], submittedAt?: nu
     anchor = index;
     for (const asset of assets) outputs.add(asset.id);
   }
-  const final = history.findLastIndex(take => take.durationMs !== undefined && take.outputAssets?.length &&
+  const latest = history.findLastIndex(take => take.outputAssets?.length &&
     take.id !== pendingTake && !saved.includes(take.id));
-  if (final < 0) return 'current';
-  const take = history[final];
+  if (latest < 0) return 'current';
+  const take = history[latest];
   // Slot zero can have no take, or its receipt may have been recovered after the replacement.
-  if (final < anchor || anchor < 0) {
+  if (latest < anchor || anchor < 0) {
     const time = Date.parse(take.createdAt);
     if (jobId && lastJobId === jobId) return 'current';
     if (submittedAt && time < submittedAt) return 'current';
     if (!jobId || !lastJobId || !submittedAt || !(time > submittedAt)) return anchor < 0 ? 'uncertain' : 'current';
   }
-  return take.outputAssets!.some(asset => outputs.has(asset.id)) ? 'uncertain' : 'replaced';
+  if (take.outputAssets!.some(asset => outputs.has(asset.id))) return 'uncertain';
+  return take.durationMs === undefined ? 'interrupted' : 'replaced';
 }

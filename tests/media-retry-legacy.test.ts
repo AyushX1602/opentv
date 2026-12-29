@@ -211,3 +211,37 @@ for (const index of [0, 2]) {
     assert.deepEqual(f.keys(), keys);
   });
 }
+
+for (const kind of ['image', 'video'] as const) {
+  test(kind + ' interrupted legacy run keeps its intermediate selection and blocks the earlier fill', async t => {
+    const f = await fixture(t, kind);
+    const choice = await f.partial();
+    let calls = 0;
+    if (kind === 'image') {
+      f.fault(4);
+      await assert.rejects(f.legacy());
+      f.clear();
+    } else {
+      await assert.rejects(new WorkflowExecutor(f.disk, {
+        ...f.providers,
+        async generateVideo(input) {
+          await input.beforeDispatch?.();
+          if (++calls === 3) throw new Error('interrupted');
+          return { model: 'mock', outputs: [{ buffer: VALID_MP4_BUFFER, mimeType: 'video/mp4' }] };
+        },
+      }).runNode(...f.args), /interrupted/);
+    }
+    const canvas = await f.canvas();
+    const data = canvas.nodes[0].data;
+    assert.equal(data.takeHistory?.length, 4);
+    assert.equal(data.activeTakeIndex, 3);
+    assert.equal(data.takeHistory?.at(-1)?.durationMs, undefined);
+    const keys = f.keys();
+    assert.equal((await f.view())?.state, 'check');
+    assert.equal((await f.submit(choice)).status, 409);
+    assert.equal((await f.submit(await f.choose('fill'))).status, 409);
+    for (const run of Object.values(await entries(f))) await assert.rejects(run(), /on the node/);
+    assert.deepEqual(f.keys(), keys);
+    assert.deepEqual(await f.canvas(), canvas);
+  });
+}

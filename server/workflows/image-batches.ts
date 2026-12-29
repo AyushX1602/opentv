@@ -118,7 +118,7 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
   const pending = last.items.find(unresolved);
   if (history === 'replaced' && !pending) return;
   const blocked = history !== 'current' && !(pending?.status === 'submitted' && pending.taskId);
-  const historyOnly = history !== 'current' && !!node.data.takeHistory?.some(take => take.durationMs !== undefined);
+  const historyOnly = history !== 'current' && !!node.data.takeHistory?.length;
   // Reconciliation can change the in-memory batch. Retire only the exact original row, if still current.
   const retire = (job: string) => withLedger(file, db => {
     if (last.items.some(unresolved)) throw unknownImageOrder();
@@ -127,7 +127,7 @@ export function reconcile(file: string, node: CanvasNode, locked = false) {
     if (!insert.run(digest(raw), job, raw).changes) return;
     for (const item of last.items) charged.delete(item.key);
   });
-  return { batch: last, retire, blocked, historyOnly };
+  return { batch: last, retire, blocked, historyOnly, interrupted: history === 'interrupted' };
 }
 
 function markSaved(batch: Batch, item: Item, assets: AssetRef[]) {
