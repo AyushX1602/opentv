@@ -334,10 +334,10 @@ async function recoveryClient(t: TestContext, store: ProjectStore, projectId: st
   useAppStore.setState({ projects: [project], activeProjectId: projectId, pushToast: () => {} });
   api.updateProject = (projectId: string, patch: ProjectPatchObject) => applyProjectUpdate(store, projectId, patch);
   const { recoverAmbiguousCharacterLock } = await server.ssrLoadModule('/src/store/characterLockRecovery.ts');
-  return (canvasId: string, nodeId: string, name: string, entities = project.entities!, confirmProject?: () => Promise<boolean>) =>
+  return (canvasId: string, nodeId: string, choice: string | StoryEntity, entities = project.entities!, confirmProject?: () => Promise<boolean>) =>
     recoverAmbiguousCharacterLock({
       projectId, canvasId, nodeId, confirmProject, characterId: 'c1', entities,
-      selected: entities.find(e => e.name === name),
+      selected: typeof choice === 'string' ? entities.find(e => e.name === choice) : choice,
       updateProject: useAppStore.getState().updateProject,
     });
 }
@@ -675,6 +675,76 @@ for (const scope of ['shot', 'project'] as const) {
     });
   }
 }
+
+for (const scope of ['shot', 'project'] as const) {
+  for (const voice of ['Puck', null]) {
+    test(`rejects a selected voice changed to ${voice ?? 'no voice'} on both Sams (${scope})`, async t => {
+      const cast = sameVisualVoiceCast('Zephyr', voice);
+      const { root, store, ids } = await setup(t, cast);
+      const [projectId, canvasId] = ids;
+      const choose = await recoveryClient(t, store, projectId);
+      const confirm = t.mock.fn(async () => true);
+      const edited = sameVisualVoiceCast(voice, voice);
+      await store.updateProject(projectId, { entities: edited.reverse() });
+      assert.equal(await choose(canvasId, 'shot', cast[0], cast, scope === 'project' ? confirm : undefined), false);
+      assert.equal(confirm.mock.callCount(), scope === 'project' ? 1 : 0);
+      assert.deepEqual((await new ProjectStore(root).getProject(projectId)).entities, edited);
+    });
+  }
+}
+
+for (const voiceId of ['Puck', undefined]) {
+  for (const index of [0, 1]) {
+    test(`second shot rejects Sam ${index + 1} when both have ${voiceId ?? 'no voice'} at picker opening`, async t => {
+      const cast = sameVisualVoiceCast();
+      const { root, store, ids } = await setup(t, cast);
+      const [projectId, canvasId] = ids;
+      await store.addNode(...ids, { id: 'second', type: 'image', data: { label: 'Second', prompt: 'rooftop' } });
+      const choose = await recoveryClient(t, store, projectId);
+      assert.equal(await choose(canvasId, 'shot', cast[1], cast), true);
+
+      const distinct = (await store.getProject(projectId)).entities!;
+      const edited = distinct.map(item => item.name === 'Sam' ? { ...item, voiceId } : item);
+      await store.updateProject(projectId, { entities: edited });
+      const opened = (await store.getProject(projectId)).entities!;
+      const choices = entitiesForId(opened, 'c1', canvasId, 'second');
+      assert.notEqual(choices[0].entity.id, choices[1].entity.id);
+      assert.equal(await choose(canvasId, 'second', choices[index].entity, opened), false);
+
+      const reopened = (await new ProjectStore(root).getProject(projectId)).entities!;
+      assert.equal(entitiesForId(reopened, 'c1', canvasId, 'second').length, 2);
+      const restored = reopened.map(item => ({ ...item, voiceId: distinct.find(e => e.id === item.id)!.voiceId }));
+      await store.updateProject(projectId, { entities: restored });
+      const selected = restored.find(item => item.voiceId === 'Zephyr')!;
+      assert.equal(await choose(canvasId, 'second', selected, restored), true);
+      const saved = (await store.getProject(projectId)).entities!;
+      assert.deepEqual(entitiesForId(saved, 'c1', canvasId, 'second').map(m => m.entity.id), [selected.id]);
+    });
+  }
+}
+
+test('a second shot follows the selected Sam ID when the first Sam takes its voice', async t => {
+  const cast = sameVisualVoiceCast();
+  const { root, store, ids } = await setup(t, cast);
+  const [projectId, canvasId] = ids;
+  await store.addNode(...ids, { id: 'second', type: 'image', data: { label: 'Second', prompt: 'rooftop' } });
+  const choose = await recoveryClient(t, store, projectId);
+  assert.equal(await choose(canvasId, 'shot', cast[1], cast), true);
+  const before = (await store.getProject(projectId)).entities!;
+  const selected = before.find(item => item.voiceId === 'Zephyr')!;
+  const edited = before.slice().reverse().map(item => {
+    if (item.voiceId === 'Zephyr') return { ...item, voiceId: 'Kore' };
+    if (item.voiceId === 'Puck') return { ...item, voiceId: 'Zephyr' };
+    return item;
+  });
+  await store.updateProject(projectId, { entities: edited });
+  assert.equal(await choose(canvasId, 'second', selected, before), true);
+
+  const saved = (await new ProjectStore(root).getProject(projectId)).entities!;
+  assert.deepEqual(entitiesForId(saved, 'c1', canvasId, 'second').map(m => m.entity.id), [selected.id]);
+  assert.deepEqual(entitiesForId(saved, 'c1', canvasId, 'shot').map(m => m.entity), [edited.find(e => e.voiceId === 'Zephyr')]);
+  assert.equal(saved.find(e => e.id === selected.id)?.voiceId, 'Kore');
+});
 
 test('voice-only duplicate recovery preserves concurrent voice edits and rejects ambiguous voice collisions', async t => {
   for (const mode of ['other-character', 'other-sam', 'selected-sam'] as const) {
