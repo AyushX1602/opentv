@@ -140,6 +140,105 @@ export async function prepareTakeHistory(store: ProjectStore, projectId: string,
   };
 }
 
+// Matches the en-US and zh-CN edit stale reasons written by useAppStore.updateNode.
+const zhParamsChanged = String.fromCodePoint(0x53c2, 0x6570, 0x5df2, 0x4fee, 0x6539);
+const zhUpstreamPrefix = String.fromCodePoint(0x4e0a, 0x6e38, 0x300c);
+const zhUpstreamSuffix = String.fromCodePoint(0x300d, 0x5df2, 0x4fee, 0x6539);
+
+function isRevertibleStaleReason(reason: string | undefined) {
+  if (!reason) return false;
+  return reason === 'Parameters changed' || reason === zhParamsChanged ||
+    (reason.startsWith('Upstream "') && reason.endsWith('" updated')) ||
+    (reason.startsWith(zhUpstreamPrefix) && reason.endsWith(zhUpstreamSuffix));
+}
+
+function hasTemplateSource(canvas: CanvasDocument, nodeId: string) {
+  const sources = new Set(canvas.edges.filter(edge => edge.target === nodeId).map(edge => edge.source));
+  return canvas.nodes.some(node => sources.has(node.id) && node.data.outputAssets?.some(isTemplateMedia));
+}
+
+export async function clearRevertedStale(
+  store: ProjectStore,
+  projectId: string,
+  canvas: CanvasDocument,
+  canAccessProject?: ProjectAccess,
+): Promise<CanvasNode[]> {
+  const candidates = new Map<string, { index: number; take: NodeTake; assets: AssetRef[] }>();
+  for (const [index, node] of canvas.nodes.entries()) {
+    if (!node.data.stale || node.data.status !== 'completed' || !['image', 'video'].includes(node.type)) continue;
+    if (!isRevertibleStaleReason(node.data.staleReason)) continue;
+    if (node.data.referenceLinks?.length || hasTemplateSource(canvas, node.id)) continue;
+    const takes = node.data.takeHistory ?? [];
+    const take = takes[node.data.activeTakeIndex ?? takes.length - 1];
+    const assets = node.data.outputAssets;
+    if (!take?.inputFingerprint || !assets?.length) continue;
+    if ((node.data.model && take.modelId !== node.data.model) ||
+        (node.data.providerId && take.providerId !== node.data.providerId)) continue;
+    candidates.set(node.id, { index, take, assets });
+  }
+  if (!candidates.size) return canvas.nodes;
+
+  const project = await store.getProject(projectId);
+  const dependencies = withReferenceDependencies(canvas, project.entities);
+  const incomingByTarget = new Map<string, Set<string>>();
+  for (const edge of dependencies.edges) {
+    let sources = incomingByTarget.get(edge.target);
+    if (!sources) {
+      sources = new Set<string>();
+      incomingByTarget.set(edge.target, sources);
+    }
+    sources.add(edge.source);
+  }
+
+  const nodes = [...canvas.nodes];
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const hasStaleAncestor = (nodeId: string) => {
+    const visited = new Set<string>([nodeId]);
+    const queue = [...(incomingByTarget.get(nodeId) ?? [])];
+    for (let i = 0; i < queue.length; i++) {
+      const sourceId = queue[i];
+      if (visited.has(sourceId)) continue;
+      visited.add(sourceId);
+      if (byId.get(sourceId)?.data.stale) return true;
+      for (const parent of incomingByTarget.get(sourceId) ?? []) {
+        if (!visited.has(parent)) queue.push(parent);
+      }
+    }
+    return false;
+  };
+
+  let changed = false;
+  let clearedInPass = true;
+  while (clearedInPass && candidates.size > 0) {
+    clearedInPass = false;
+    for (const [nodeId, { index, take, assets }] of candidates) {
+      if (hasStaleAncestor(nodeId)) continue;
+      const node = nodes[index];
+      try {
+        const input = fingerprint(await captureRunInputs(store, project, { ...canvas, nodes }, node, canAccessProject));
+        const expected = await takeFingerprints(store, projectId, input, assets, canAccessProject);
+        if (take.inputFingerprint !== expected.inputFingerprint) {
+          candidates.delete(nodeId);
+          continue;
+        }
+        const cleared: CanvasNode = {
+          ...node,
+          data: { ...node.data, stale: false, staleReason: undefined, staleSince: undefined },
+        };
+        nodes[index] = cleared;
+        byId.set(nodeId, cleared);
+        candidates.delete(nodeId);
+        changed = true;
+        clearedInPass = true;
+      } catch {
+        // fail-closed: keep the stale warning if inputs or outputs cannot be verified.
+        candidates.delete(nodeId);
+      }
+    }
+  }
+  return changed ? nodes : canvas.nodes;
+}
+
 export async function reviewRun(store: ProjectStore, projectId: string, canvasId: string, scope: WorkflowScope,
   revision: string, models: readonly ModelDescriptor[], canAccessProject: ProjectAccess, providers: ProviderService): Promise<RunReview> {
   const project = await store.getProject(projectId);
