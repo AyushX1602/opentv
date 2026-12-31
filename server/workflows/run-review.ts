@@ -210,6 +210,7 @@ export async function clearRevertedStale(
   projectId: string,
   canvas: CanvasDocument,
   canAccessProject?: ProjectAccess,
+  providers?: ProviderService,
 ): Promise<CanvasNode[]> {
   const candidates = new Map<string, { index: number; take: NodeTake; assets: AssetRef[] }>();
   for (const [index, node] of canvas.nodes.entries()) {
@@ -226,7 +227,13 @@ export async function clearRevertedStale(
   }
   if (!candidates.size) return canvas.nodes;
 
-  const project = await store.getProject(projectId);
+  const [project, models] = await Promise.all([
+    store.getProject(projectId),
+    providers
+      // fail-open: missing model catalog falls back to unmodeled fingerprint check.
+      ? providers.listModelsFast().catch(() => [])
+      : Promise.resolve([]),
+  ]);
   const dependencies = withReferenceDependencies(canvas, project.entities);
   const incomingByTarget = new Map<string, Set<string>>();
   for (const edge of dependencies.edges) {
@@ -263,7 +270,8 @@ export async function clearRevertedStale(
       if (hasStaleAncestor(nodeId)) continue;
       const node = nodes[index];
       try {
-        const input = fingerprint(await captureRunInputs(store, project, { ...canvas, nodes }, node, canAccessProject));
+        const model = reviewModel(node, models);
+        const input = fingerprint(await captureRunInputs(store, project, { ...canvas, nodes }, node, canAccessProject, undefined, model));
         const expected = await takeFingerprints(store, projectId, input, assets, canAccessProject);
         if (take.inputFingerprint !== expected.inputFingerprint) {
           candidates.delete(nodeId);
@@ -285,6 +293,40 @@ export async function clearRevertedStale(
     }
   }
   return changed ? nodes : canvas.nodes;
+}
+
+export async function reconcileCanvasPatch(
+  store: ProjectStore,
+  projectId: string,
+  existing: CanvasDocument,
+  body: Partial<Pick<CanvasDocument, 'name' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>>,
+  mergedNodes: CanvasNode[] | undefined,
+  canAccessProject: ProjectAccess,
+  providers: ProviderService,
+) {
+  const nextCanvas: CanvasDocument = {
+    ...existing,
+    ...(body.name !== undefined ? { name: body.name } : {}),
+    ...(mergedNodes !== undefined ? { nodes: mergedNodes } : {}),
+    ...(body.edges !== undefined ? { edges: body.edges } : {}),
+    ...(body.groups !== undefined ? { groups: body.groups } : {}),
+    ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
+    ...(body.consistencyLock !== undefined ? { consistencyLock: body.consistencyLock } : {}),
+  };
+  const nodes = mergedNodes !== undefined || body.edges !== undefined || body.consistencyLock !== undefined
+    ? await clearRevertedStale(store, projectId, nextCanvas, canAccessProject, providers)
+    : undefined;
+  return {
+    patch: {
+      ...(body.name !== undefined ? { name: body.name } : {}),
+      ...(nodes !== undefined ? { nodes } : {}),
+      ...(body.edges !== undefined ? { edges: body.edges } : {}),
+      ...(body.groups !== undefined ? { groups: body.groups } : {}),
+      ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
+      ...(body.consistencyLock !== undefined ? { consistencyLock: body.consistencyLock } : {}),
+    },
+    meta: undefined,
+  };
 }
 
 export async function reviewRun(store: ProjectStore, projectId: string, canvasId: string, scope: WorkflowScope,
